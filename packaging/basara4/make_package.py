@@ -13,6 +13,7 @@ Without it the folder must not exist yet; empty game\\, user\\ and out\\ folders
 The game itself is never copied.
 """
 import argparse
+import re
 import shutil
 import subprocess
 import sys
@@ -40,6 +41,19 @@ def msys(msys_root, command):
     bash = Path(msys_root) / "usr/bin/bash.exe"
     env = {**__import__("os").environ, "MSYSTEM": "CLANG64"}
     run(bash, "-lc", f'cd "$(cygpath -u "{REPO}")" && source ./msys2-env.sh && {command}', env=env)
+
+
+def collect_clang_dlls(msys_root, *exes):
+    """Returns sorted CLANG64 DLL names required by the given Windows executables via MSYS2 ldd."""
+    bash = Path(msys_root) / "usr/bin/bash.exe"
+    env = {**__import__("os").environ, "MSYSTEM": "CLANG64"}
+    exe_args = " ".join(f'"$(cygpath -u "{exe}")"' for exe in exes)
+    cmd = f'cd "$(cygpath -u "{REPO}")" && source ./msys2-env.sh && ldd {exe_args}'
+    res = subprocess.run([str(bash), "-lc", cmd], env=env, check=True, capture_output=True, text=True)
+    dlls = sorted(set(re.findall(r"/clang64/bin/([^\s()]+\.dll)", res.stdout, flags=re.IGNORECASE)))
+    if not dlls:
+        sys.exit(f"ldd returned no CLANG64 DLLs:\n{res.stdout}\n{res.stderr}")
+    return dlls
 
 
 def main():
@@ -86,7 +100,9 @@ def main():
     shutil.copy2(mapper, bin_dir / "basara4-pad-mapper.exe")
     for exe in ("basara4-core.exe", "basara4-pad-mapper.exe"):
         run(clang / "llvm-strip.exe", "-s", bin_dir / exe)
-    for dll in (HERE / "dlls.txt").read_text().split():
+    dlls = collect_clang_dlls(args.msys2, bin_dir / "basara4-core.exe", bin_dir / "basara4-pad-mapper.exe")
+    print(f"copying {len(dlls)} CLANG64 DLLs")
+    for dll in dlls:
         shutil.copy2(clang / dll, bin_dir / dll)
 
     # image preparation scripts and the launcher source
