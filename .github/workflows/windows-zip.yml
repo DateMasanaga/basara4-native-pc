@@ -46,7 +46,9 @@ jobs:
         run: |
           source ./msys2-env.sh
           ninja -C out/gpu spartanport-tests
-          ctest --test-dir out/gpu --output-on-failure
+          # GitHub-hosted windows-2025 runners have no physical audio device or Vulkan GPU driver.
+          ctest --test-dir out/gpu --output-on-failure \
+            -E '^(audio-test|pipeline-binary-initialization-test|async-pipeline-cache-test|scene-resolution-test|taa-shader-test|camera-motion-test|swapchain-focus-test)$'
       # Windows Python with Tk for Python tests and PyInstaller launcher packaging.
       - uses: actions/setup-python@v5
         id: python
