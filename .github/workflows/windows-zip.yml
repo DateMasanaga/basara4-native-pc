@@ -1,16 +1,12 @@
-# Windows package: built with MSYS2 CLANG64 and a python.org-style Python (packaging/windows/README.md),
-# then opened on a clean runner without MSYS2 before it is published. Run by hand
-# (Actions > Windows zip > Run workflow), on the branch to build:
-#   - no tag: build and test only (the zip is kept as a workflow artifact).
-#   - tag of an existing release (e.g. windows-v2.3.0): the zip replaces the one attached to it.
-#   - new tag (e.g. windows-v2.3.1-test1): test build, published as a pre-release on that commit.
+# Windows package for Basara 4 PC: built with MSYS2 CLANG64 and Windows Python 3.13,
+# verified with C/C++ + Python test suites and a clean-runner smoke test without MSYS2.
 name: Windows zip
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release to attach the zip to; a new tag makes a test pre-release. Empty builds only.
+        description: Pre-release tag to publish (e.g. v1.0.9-fix1). Empty builds and tests only.
         required: false
 
 permissions:
@@ -28,13 +24,11 @@ jobs:
       run:
         shell: msys2 {0}
     steps:
-      # The runner's Git turns LF into CRLF, and the FSR-Vulkan patches then no longer apply.
+      # Keep LF line endings so vendored patch checks match the committed files.
       - name: Keep LF line endings
         shell: pwsh
         run: git config --global core.autocrlf false
-      # Third-party code is vendored in the repository (no submodules).
       - uses: actions/checkout@v4
-      # The runner's C:/msys64, where msys2-env.sh and package.sh look for the CLANG64 DLLs.
       - uses: msys2/setup-msys2@v2
         with:
           msystem: CLANG64
@@ -46,24 +40,45 @@ jobs:
             vulkan-headers:p vulkan-loader:p vulkan-memory-allocator:p glslang:p
             sdl3:p fmt:p boost:p robin-map:p xxhash:p ffmpeg:p zydis:p
             spirv-tools:p spirv-headers:p spirv-cross:p
-      - name: Build
+      - name: Build runtime
         run: bash build.sh
-      # Freezes the launcher; this Python ships Tk, as the python.org one does. Set up after the
-      # build so its Python_ROOT_DIR and PKG_CONFIG_PATH do not reach CMake.
+      - name: Run C/C++ tests
+        run: |
+          source ./msys2-env.sh
+          ninja -C out/gpu spartanport-tests
+          ctest --test-dir out/gpu --output-on-failure
+      # Windows Python with Tk for Python tests and PyInstaller launcher packaging.
       - uses: actions/setup-python@v5
         id: python
         with:
           python-version: '3.13'
-      - name: Package
+      - name: Install Python packaging dependencies
+        shell: pwsh
         env:
           PYTHON_EXE: ${{ steps.python.outputs.python-path }}
         run: |
-          WINPYTHON=$(cygpath -u "$PYTHON_EXE") bash packaging/windows/package.sh
-          cd dist && sha256sum -b spartanport-windows.zip > spartanport-windows.zip.sha256
+          & $env:PYTHON_EXE -m pip install --disable-pip-version-check --upgrade pyinstaller pillow iced-x86==1.21.0
+      - name: Run Python unit tests
+        shell: pwsh
+        env:
+          PYTHON_EXE: ${{ steps.python.outputs.python-path }}
+        run: |
+          & $env:PYTHON_EXE -m unittest discover -s tests
+      - name: Package Basara 4 Windows build
+        shell: pwsh
+        env:
+          PYTHON_EXE: ${{ steps.python.outputs.python-path }}
+        run: |
+          & $env:PYTHON_EXE packaging/basara4/make_package.py --out dist/basara4-windows --msys2 C:\msys64
+          Compress-Archive -Path dist\basara4-windows -DestinationPath dist\basara4-windows.zip -Force
+      - name: Compute SHA-256
+        run: |
+          cd dist && sha256sum -b basara4-windows.zip > basara4-windows.zip.sha256
+          cat basara4-windows.zip.sha256
       - uses: actions/upload-artifact@v4
         with:
-          name: spartanport-windows.zip
-          path: dist/spartanport-windows.zip*
+          name: basara4-windows.zip
+          path: dist/basara4-windows.zip*
           if-no-files-found: error
 
   smoke:
@@ -73,11 +88,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: spartanport-windows.zip
+          name: basara4-windows.zip
           path: dist
       - name: Open the package without MSYS2
         shell: powershell
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/windows/smoke-test.ps1 dist/spartanport-windows.zip
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File packaging/basara4/smoke-test.ps1 dist/basara4-windows.zip
 
   publish:
     needs: smoke
@@ -86,16 +101,66 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: spartanport-windows.zip
+          name: basara4-windows.zip
           path: dist
-      - name: Release
+      - name: Publish Pre-release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag }}
         run: |
+          cat <<'EOF' > release-notes.md
+          ## English
+
+          Community bug-fix pre-release for Windows based on `razzconnect/basara4-native-pc` `v1.0.9`, built with upstream [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) applied.
+
+          ### Included Fixes
+          - **Shadow rendering fix (`S_WQM_B64` & WQM branches)**: Implements `S_WQM_B64` (`ScalarAlu::S_WQM_B64`) and preserves Whole Quad Mode across alpha-test/discard branches (`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1`) in the shader recompiler so shadow-pass pixel derivatives remain valid and shadow artifacts are resolved.
+          - **Gamepad Back / Select cursor fix**: Keeps the system mouse cursor hidden when pressing Back / Select on a gamepad (`SDL_GAMEPAD_BUTTON_BACK` / virtual touchpad), while keyboard `Tab` / `Escape` still reveals the cursor for the in-game menu.
+
+          ### Usage
+          1. Download `basara4-windows.zip` and extract it to a folder of your choice.
+          2. Run `Sengoku Basara 4.exe` and point it to your own legal PS4 dump of *Sengoku Basara 4 Sumeragi* (`CUSA01159`, folder containing `eboot.bin`).
+          3. No copyrighted game files are included.
+
+          ---
+
+          ## 简体中文
+
+          基于 `razzconnect/basara4-native-pc` `v1.0.9` 并合入上游 [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) 的 Windows 社区修复预发布版。
+
+          ### 包含修复
+          - **阴影渲染修复（`S_WQM_B64` 与 WQM 分支保留）**：在着色器重编译器中实现 `S_WQM_B64`，并在 alpha-test / discard 分支中保留全四像素模式（`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1`），避免阴影通道像素导数失效导致的阴影渲染异常。
+          - **手柄 Back / Select 鼠标光标修复**：按下手柄 Back / Select 键（映射至虚拟触摸板）时不再呼出系统鼠标光标；键盘 `Tab` / `Escape` 仍可正常呼出光标用于菜单操作。
+
+          ### 使用说明
+          1. 下载 `basara4-windows.zip` 并解压到任意目录。
+          2. 运行 `Sengoku Basara 4.exe`，并选择你自己合法提取的《战国 BASARA 4 皇》（`CUSA01159`，含 `eboot.bin`）游戏目录。
+          3. 本发布包不包含任何受版权保护的游戏本体文件。
+
+          ---
+
+          ## 繁體中文
+
+          基於 `razzconnect/basara4-native-pc` `v1.0.9` 並合入上游 [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) 的 Windows 社群修復預發布版。
+
+          ### 包含修復
+          - **陰影渲染修復（`S_WQM_B64` 與 WQM 分支保留）**：於著色器重編譯器中實作 `S_WQM_B64`，並在 alpha-test / discard 分支中保留全四像素模式（`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1`），避免陰影通道像素導數失效所造成的陰影異常。
+          - **手把 Back / Select 滑鼠游標修復**：按下手把 Back / Select 鍵（映射至虛擬觸控板）時不再顯示系統滑鼠游標；鍵盤 `Tab` / `Escape` 仍可正常顯示游標以供選單操作。
+
+          ### 使用說明
+          1. 下載 `basara4-windows.zip` 並解壓縮至任意資料夾。
+          2. 執行 `Sengoku Basara 4.exe`，並選擇你自己合法提取的《戰國 BASARA 4 皇》（`CUSA01159`，含 `eboot.bin`）遊戲目錄。
+          3. 本發布包不包含任何受版權保護的遊戲本體檔案。
+          EOF
+
           if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" --title "Windows test build $TAG" \
-              --notes "Windows test build from \`${GITHUB_SHA::7}\`. Download \`spartanport-windows.zip\`, extract it and run \`SpartanPort.exe\`. Not a final release: please report in the linked issue whether it opens and runs."
+            gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
+              --title "Basara 4 PC Windows $TAG (Shadow & Gamepad Cursor Fix)" \
+              --notes-file release-notes.md
+          else
+            gh release edit "$TAG" --prerelease \
+              --title "Basara 4 PC Windows $TAG (Shadow & Gamepad Cursor Fix)" \
+              --notes-file release-notes.md
           fi
-          gh release upload "$TAG" dist/spartanport-windows.zip dist/spartanport-windows.zip.sha256 --clobber
+          gh release upload "$TAG" dist/basara4-windows.zip dist/basara4-windows.zip.sha256 --clobber
