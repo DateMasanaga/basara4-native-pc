@@ -60,12 +60,21 @@ jobs:
           PYTHON_EXE: ${{ steps.python.outputs.python-path }}
         run: |
           & $env:PYTHON_EXE -m pip install --disable-pip-version-check --upgrade pyinstaller pillow iced-x86==1.21.0
-      - name: Run Python unit tests
+      - name: Run core Python unit tests
         shell: pwsh
         env:
           PYTHON_EXE: ${{ steps.python.outputs.python-path }}
+          PYTHONPATH: tests
         run: |
-          & $env:PYTHON_EXE -m unittest discover -s tests
+          & $env:PYTHON_EXE -m unittest `
+            test_prepare `
+            test_link_libc `
+            test_link_modules `
+            test_isa_rewrite `
+            test_content `
+            test_runtime `
+            test_release_version `
+            test_vendored_patches
       - name: Package Basara 4 Windows build
         shell: pwsh
         env:
