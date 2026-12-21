@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
+#include <optional>
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/reg.h"
 #include "shader_recompiler/runtime_info.h"
@@ -301,10 +303,81 @@ void Translator::DS_READ(int bit_size, bool is_signed, bool is_pair, bool stride
     }
 }
 
+static std::optional<std::array<u32, 4>> DecodeIntraQuadSwizzle(const u8 offset0, const u8 offset1) {
+    if (offset1 & 0x80) {
+        return std::array<u32, 4>{
+            static_cast<u32>(offset0 & 3u),
+            static_cast<u32>((offset0 >> 2) & 3u),
+            static_cast<u32>((offset0 >> 4) & 3u),
+            static_cast<u32>((offset0 >> 6) & 3u),
+        };
+    }
+    const u8 and_mask = offset0 & 0x1f;
+    const u8 or_mask = (offset0 >> 5) | ((offset1 & 0x3) << 3);
+    const u8 xor_mask = offset1 >> 2;
+    if ((and_mask & 0x1c) == 0x1c && (or_mask & 0x1c) == 0 && (xor_mask & 0x1c) == 0) {
+        std::array<u32, 4> lanes{};
+        for (u32 i = 0; i < 4; ++i) {
+            lanes[i] = ((i & (and_mask & 3u)) | (or_mask & 3u)) ^ (xor_mask & 3u);
+        }
+        return lanes;
+    }
+    return std::nullopt;
+}
+
 void Translator::DS_SWIZZLE_B32(const GcnInst& inst) {
     const u8 offset0 = inst.control.ds.offset0;
     const u8 offset1 = inst.control.ds.offset1;
     const IR::U32 src{GetSrc(inst.src[0])};
+    if (const auto quad_lanes = DecodeIntraQuadSwizzle(offset0, offset1)) {
+        const auto& s = *quad_lanes;
+        if (s[0] == s[1] && s[1] == s[2] && s[2] == s[3]) {
+            SetDst(inst.dst[0], ir.QuadBroadcast(src, ir.Imm32(s[0])));
+            return;
+        }
+        if (info.hw_stage == HwStage::Fragment) {
+            // In fragment shaders, helper and demoted invocations participate in
+            // OpGroupNonUniformQuadBroadcast, whereas OpGroupNonUniformShuffle* has undefined
+            // results when reading from helper lanes (e.g. NVIDIA ddx_fine/ddy_fine on edges).
+            const IR::U32 lane_id = ir.LaneId();
+            const auto is_quad_lane = [&](u32 idx) -> IR::U1 {
+                return ir.IEqual(lane_id, ir.QuadBroadcast(lane_id, ir.Imm32(idx)));
+            };
+            if (s[0] == s[1] && s[2] == s[3]) {
+                // Row-uniform (e.g. ddx_fine: [0,0,2,2] or [1,1,3,3]).
+                const IR::U1 is_bottom = ir.LogicalOr(is_quad_lane(2), is_quad_lane(3));
+                const IR::U32 top = ir.QuadBroadcast(src, ir.Imm32(s[0]));
+                const IR::U32 bot = ir.QuadBroadcast(src, ir.Imm32(s[2]));
+                SetDst(inst.dst[0], IR::U32{ir.Select(is_bottom, bot, top)});
+                return;
+            }
+            if (s[0] == s[2] && s[1] == s[3]) {
+                // Column-uniform (e.g. ddy_fine: [0,1,0,1] or [2,3,2,3]).
+                const IR::U1 is_right = ir.LogicalOr(is_quad_lane(1), is_quad_lane(3));
+                const IR::U32 left = ir.QuadBroadcast(src, ir.Imm32(s[0]));
+                const IR::U32 right = ir.QuadBroadcast(src, ir.Imm32(s[1]));
+                SetDst(inst.dst[0], IR::U32{ir.Select(is_right, right, left)});
+                return;
+            }
+            std::array<IR::U32, 4> vals{};
+            std::array<bool, 4> computed{};
+            const auto get_val = [&](u32 target_lane) -> IR::U32 {
+                if (!computed[target_lane]) {
+                    vals[target_lane] = ir.QuadBroadcast(src, ir.Imm32(target_lane));
+                    computed[target_lane] = true;
+                }
+                return vals[target_lane];
+            };
+            IR::U32 res = get_val(s[0]);
+            for (u32 i = 1; i < 4; ++i) {
+                if (s[i] != s[0]) {
+                    res = IR::U32{ir.Select(is_quad_lane(i), get_val(s[i]), res)};
+                }
+            }
+            SetDst(inst.dst[0], res);
+            return;
+        }
+    }
     if (offset1 & 0x80) {
         if (offset0 == 0x0 || offset0 == 0x55 || offset0 == 0xAA || offset0 == 0xFF) {
             SetDst(inst.dst[0], ir.QuadBroadcast(src, ir.Imm32(offset0 & 3)));

@@ -103,7 +103,8 @@ static std::optional<u32> ResolveSetPcTarget(std::span<const GcnInst> list, u32 
 
 static constexpr size_t LabelReserveSize = 32;
 
-CFG::CFG(Common::ObjectPool<Block>& block_pool_, std::span<const GcnInst> inst_list_)
+CFG::CFG(Common::ObjectPool<Block>& block_pool_, std::span<const GcnInst> inst_list_,
+         bool is_fragment)
     : block_pool{block_pool_}, inst_list{inst_list_} {
     index_to_pc.resize(inst_list.size() + 1);
     labels.reserve(LabelReserveSize);
@@ -112,7 +113,9 @@ CFG::CFG(Common::ObjectPool<Block>& block_pool_, std::span<const GcnInst> inst_l
     LinkBlocks();
     SplitDivergenceScopes();
     RemoveUnreachableBlocks();
-    ConvertWqmBranches();
+    if (is_fragment) {
+        ConvertWqmBranches();
+    }
 }
 
 void CFG::EmitLabels() {
@@ -176,8 +179,11 @@ void CFG::SplitDivergenceScopes() {
         // Closing an EXEC scope can be either a branch instruction
         // (typical case when S_AND_SAVEEXEC_B64 is right before a branch)
         // or by a move instruction to EXEC that restores the backup.
+        // Valid-mask exports (EXP with vm=1) already demote inactive lanes via !GetExec(),
+        // so keeping them outside the inner scope ensures killed lanes still reach Discard.
         return (inst.opcode == Opcode::S_MOV_B64 && inst.dst[0].field == OperandField::ExecLo) ||
                (inst.opcode == Opcode::S_WQM_B64 && inst.dst[0].field == OperandField::ExecLo) ||
+               (inst.opcode == Opcode::EXP && inst.control.exp.vm) ||
                // Sometimes compiler might insert instructions between the SAVEEXEC and the branch.
                // Those instructions need to be wrapped in the condition as well so allow branch
                // as end scope instruction.
@@ -208,7 +214,7 @@ void CFG::SplitDivergenceScopes() {
                     } while (IgnoresExecMask(inst_list[curr_begin]));
 
                     // Determine the last instruction affected by the exec mask.
-                    s32 curr_end = index;
+                    s32 curr_end = is_close ? static_cast<s32>(index) - 1 : static_cast<s32>(index);
                     while (IgnoresExecMask(inst_list[curr_end])) {
                         --curr_end;
                     }
@@ -383,29 +389,110 @@ void CFG::RemoveUnreachableBlocks() {
     }
 }
 
+static bool IsIntraQuadSwizzle(const GcnInst& inst) {
+    if (inst.opcode != Opcode::DS_SWIZZLE_B32) {
+        return false;
+    }
+    const u8 offset0 = inst.control.ds.offset0;
+    const u8 offset1 = inst.control.ds.offset1;
+    if (offset1 & 0x80) {
+        return true;
+    }
+    const u8 and_mask = offset0 & 0x1f;
+    const u8 or_mask = (offset0 >> 5) | ((offset1 & 0x3) << 3);
+    const u8 xor_mask = offset1 >> 2;
+    return (and_mask & 0x1c) == 0x1c && (or_mask & 0x1c) == 0 && (xor_mask & 0x1c) == 0;
+}
+
+static bool HasUnsafeWqmSideEffect(const GcnInst& inst) {
+    switch (inst.category) {
+    case InstCategory::DataShare:
+        return inst.opcode != Opcode::DS_SWIZZLE_B32 && inst.inst_class != InstClass::DsIdxRd;
+    case InstCategory::VectorMemory:
+        if (inst.inst_class == InstClass::VectorMemImgSmp) {
+            return false;
+        }
+        switch (inst.opcode) {
+        case Opcode::TBUFFER_LOAD_FORMAT_X:
+        case Opcode::TBUFFER_LOAD_FORMAT_XY:
+        case Opcode::TBUFFER_LOAD_FORMAT_XYZ:
+        case Opcode::TBUFFER_LOAD_FORMAT_XYZW:
+        case Opcode::BUFFER_LOAD_FORMAT_X:
+        case Opcode::BUFFER_LOAD_FORMAT_XY:
+        case Opcode::BUFFER_LOAD_FORMAT_XYZ:
+        case Opcode::BUFFER_LOAD_FORMAT_XYZW:
+        case Opcode::BUFFER_LOAD_UBYTE:
+        case Opcode::BUFFER_LOAD_SBYTE:
+        case Opcode::BUFFER_LOAD_USHORT:
+        case Opcode::BUFFER_LOAD_SSHORT:
+        case Opcode::BUFFER_LOAD_DWORD:
+        case Opcode::BUFFER_LOAD_DWORDX2:
+        case Opcode::BUFFER_LOAD_DWORDX3:
+        case Opcode::BUFFER_LOAD_DWORDX4:
+        case Opcode::IMAGE_LOAD:
+        case Opcode::IMAGE_LOAD_MIP:
+        case Opcode::IMAGE_LOAD_PCK:
+        case Opcode::IMAGE_LOAD_PCK_SGN:
+        case Opcode::IMAGE_LOAD_MIP_PCK:
+        case Opcode::IMAGE_LOAD_MIP_PCK_SGN:
+        case Opcode::IMAGE_GET_RESINFO:
+            return false;
+        default:
+            return true;
+        }
+    case InstCategory::ScalarMemory:
+        return inst.inst_class != InstClass::ScalarMemRd;
+    case InstCategory::Export:
+        // Only valid-mask non-null exports check EXEC and demote inactive lanes safely.
+        return !inst.control.exp.vm || inst.control.exp.target == 9u;
+    default:
+        return false;
+    }
+}
+
 void CFG::ConvertWqmBranches() {
-    // Preserve Whole Quad Mode across conditional branches that enter an `s_wqm_b64 exec, ...`
-    // block (such as alpha-tested shadow casters that compute slope bias with ds_swizzle_b32).
-    // Without quad-wide branch evaluation, helper lanes in partially transparent 2x2 quads skip
-    // the WQM block and return invalid/zero depth to OpGroupNonUniformQuadBroadcast.
-    const auto block_enters_wqm = [this](const Block* target) {
+    // Preserve Whole Quad Mode across conditional branches in fragment shaders:
+    // 1. Branches whose active target enters `s_wqm_b64` (directly to EXEC or via a temp SGPR
+    //    moved/ORed into EXEC) before any vector instruction.
+    // 2. Early-exit / alpha-test branches whose skipped target exits without reviving EXEC
+    //    (e.g. `exp null ... vm; s_endpgm` or `exp mrt ... vm; s_endpgm`) while the active target
+    //    performs quad derivatives (`ds_swizzle_b32` / `s_wqm_b64`) without unguarded stores.
+    const auto overwrites_exec = [](const GcnInst& inst) {
+        return inst.opcode == Opcode::S_AND_SAVEEXEC_B64 ||
+               inst.opcode == Opcode::S_ORN2_SAVEEXEC_B64 || inst.IsCmpx() ||
+               (inst.dst_count > 0 && inst.dst[0].field == OperandField::ExecLo);
+    };
+
+    const auto block_enters_wqm = [this, &overwrites_exec](const Block* target) {
         const Block* cur = target;
-        for (int hops = 0; cur && hops < 4; ++hops) {
+        u32 wqm_sgpr = 0xFFFFFFFFu;
+        for (int hops = 0; cur && hops < 8; ++hops) {
             bool scalar_only = true;
             for (size_t idx = cur->begin_index; idx <= cur->end_index; ++idx) {
                 const auto& inst = inst_list[idx];
-                if (inst.opcode == Opcode::S_WQM_B64 &&
+                if (inst.opcode == Opcode::S_WQM_B64) {
+                    if (inst.dst[0].field == OperandField::ExecLo) {
+                        return true;
+                    }
+                    if (inst.dst[0].field == OperandField::ScalarGPR) {
+                        wqm_sgpr = inst.dst[0].code;
+                        continue;
+                    }
+                }
+                if (wqm_sgpr != 0xFFFFFFFFu &&
+                    (inst.opcode == Opcode::S_MOV_B64 || inst.opcode == Opcode::S_OR_B64) &&
                     inst.dst[0].field == OperandField::ExecLo) {
-                    return true;
+                    for (u32 s = 0; s < inst.src_count; ++s) {
+                        if (inst.src[s].field == OperandField::ScalarGPR &&
+                            inst.src[s].code == wqm_sgpr) {
+                            return true;
+                        }
+                    }
                 }
                 if (inst.IsTerminateInstruction()) {
                     break;
                 }
-                const bool overwrites_exec =
-                    inst.opcode == Opcode::S_AND_SAVEEXEC_B64 ||
-                    inst.opcode == Opcode::S_ORN2_SAVEEXEC_B64 ||
-                    (inst.dst_count > 0 && inst.dst[0].field == OperandField::ExecLo);
-                if (!IgnoresExecMask(inst) || overwrites_exec) {
+                if (!IgnoresExecMask(inst) || overwrites_exec(inst)) {
                     scalar_only = false;
                     break;
                 }
@@ -419,18 +506,102 @@ void CFG::ConvertWqmBranches() {
         return false;
     };
 
+    const auto block_exits_without_reviving = [this, &overwrites_exec](const Block* skip_target) {
+        const Block* cur = skip_target;
+        for (int hops = 0; cur && hops < 4; ++hops) {
+            for (size_t idx = cur->begin_index; idx <= cur->end_index; ++idx) {
+                const auto& inst = inst_list[idx];
+                if (inst.opcode == Opcode::S_ENDPGM) {
+                    return true;
+                }
+                if (inst.opcode == Opcode::EXP) {
+                    if (!inst.control.exp.vm) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (!IgnoresExecMask(inst) || overwrites_exec(inst)) {
+                    return false;
+                }
+            }
+            if (cur->end_class == EndClass::Exit) {
+                return true;
+            }
+            if (cur->cond != IR::Condition::True || !cur->branch_true || cur->branch_true == cur) {
+                return false;
+            }
+            cur = cur->branch_true;
+        }
+        return false;
+    };
+
+    const auto active_uses_quad_ops_safely = [this](const Block* active_target,
+                                                    const Block* skip_target) {
+        if (!active_target) {
+            return false;
+        }
+        boost::container::small_vector<const Block*, 8> queue;
+        boost::container::small_vector<const Block*, 8> visited;
+        const auto push = [&](const Block* b) {
+            if (!b || b == skip_target) {
+                return;
+            }
+            if (std::ranges::find(visited, b) == visited.end() && visited.size() < 8) {
+                visited.push_back(b);
+                queue.push_back(b);
+            }
+        };
+        push(active_target);
+        bool found_quad = false;
+        for (size_t q = 0; q < queue.size(); ++q) {
+            const Block* cur = queue[q];
+            for (size_t idx = cur->begin_index; idx <= cur->end_index; ++idx) {
+                const auto& inst = inst_list[idx];
+                if (HasUnsafeWqmSideEffect(inst)) {
+                    return false;
+                }
+                if (inst.opcode == Opcode::S_WQM_B64 || IsIntraQuadSwizzle(inst)) {
+                    found_quad = true;
+                }
+            }
+            if (cur->end_class == EndClass::Branch) {
+                push(cur->branch_true);
+                push(cur->branch_false);
+            }
+        }
+        return found_quad;
+    };
+
+    const auto should_widen = [&](const Block* active_target, const Block* skip_target) {
+        if (block_enters_wqm(active_target)) {
+            return true;
+        }
+        return block_exits_without_reviving(skip_target) &&
+               active_uses_quad_ops_safely(active_target, skip_target);
+    };
+
     for (Block& block : blocks) {
         if (block.end_class != EndClass::Branch) {
             continue;
         }
-        if (block.cond == IR::Condition::Execz && block_enters_wqm(block.branch_false)) {
+        if (block.cond == IR::Condition::Execz &&
+            should_widen(block.branch_false, block.branch_true)) {
             block.cond = IR::Condition::WqmExecz;
-        } else if (block.cond == IR::Condition::Execnz && block_enters_wqm(block.branch_true)) {
+        } else if (block.cond == IR::Condition::Execnz &&
+                   should_widen(block.branch_true, block.branch_false)) {
             block.cond = IR::Condition::WqmExecnz;
-        } else if (block.cond == IR::Condition::Scc0 && block_enters_wqm(block.branch_false)) {
+        } else if (block.cond == IR::Condition::Scc0 &&
+                   should_widen(block.branch_false, block.branch_true)) {
             block.cond = IR::Condition::WqmScc0;
-        } else if (block.cond == IR::Condition::Scc1 && block_enters_wqm(block.branch_true)) {
+        } else if (block.cond == IR::Condition::Scc1 &&
+                   should_widen(block.branch_true, block.branch_false)) {
             block.cond = IR::Condition::WqmScc1;
+        } else if (block.cond == IR::Condition::Vccz &&
+                   should_widen(block.branch_false, block.branch_true)) {
+            block.cond = IR::Condition::WqmVccz;
+        } else if (block.cond == IR::Condition::Vccnz &&
+                   should_widen(block.branch_true, block.branch_false)) {
+            block.cond = IR::Condition::WqmVccnz;
         }
     }
 }

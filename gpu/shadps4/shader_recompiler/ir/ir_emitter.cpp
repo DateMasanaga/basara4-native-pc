@@ -199,6 +199,11 @@ U1 IREmitter::Condition(IR::Condition cond) {
         return LogicalNot(quad_any(GetScc()));
     case IR::Condition::WqmScc1:
         return quad_any(GetScc());
+    case IR::Condition::WqmVccz:
+        return LogicalNot(
+            quad_any(InverseBallot(PackUint2x32(CompositeConstruct(GetVccLo(), GetVccHi())))));
+    case IR::Condition::WqmVccnz:
+        return quad_any(InverseBallot(PackUint2x32(CompositeConstruct(GetVccLo(), GetVccHi()))));
     default:
         UNREACHABLE_MSG("");
     }

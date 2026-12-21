@@ -327,6 +327,9 @@ target_include_directories(motion-history-test PRIVATE ..)
 add_executable(motion-shader-test EXCLUDE_FROM_ALL ../tests/test_motion_shaders.cpp ../tests/test_gpu_runtime_stubs.cpp)
 target_include_directories(motion-shader-test PRIVATE shim shadps4 third_party/gcn/include)
 target_link_libraries(motion-shader-test PRIVATE spartanportgpu)
+add_executable(wqm-quad-swizzle-test EXCLUDE_FROM_ALL ../tests/test_wqm_quad_swizzle.cpp ../tests/test_gpu_runtime_stubs.cpp)
+target_include_directories(wqm-quad-swizzle-test PRIVATE shim shadps4 third_party/gcn/include)
+target_link_libraries(wqm-quad-swizzle-test PRIVATE spartanportgpu)
 # Basara 4 PC: FindImage's overlap loop (cutscene double picture). "--expect-fixed" is
 # expected to fail until the loop keeps the subresource location (see the test's header).
 add_executable(overlap-loop-test EXCLUDE_FROM_ALL ../tests/test_overlap_loop.cpp ../tests/test_overlap_loop_stubs.cpp
@@ -437,7 +440,7 @@ add_dependencies(camera-motion-test host_shaders)
 # runtime's headers (compat_win.h, sigjmp_buf); the others get sigjmp_buf from spartanport_toggles.h.
 if (WIN32)
     foreach(test pipeline-binary-cache-test pipeline-binary-initialization-test motion-shader-test
-            scene-resolution-test taa-shader-test camera-motion-test)
+            wqm-quad-swizzle-test scene-resolution-test taa-shader-test camera-motion-test)
         target_sources(${test} PRIVATE ../src/compat_win.c ../src/crash_dump_win.c)
         target_link_libraries(${test} PRIVATE onecore)
     endforeach()
@@ -450,7 +453,7 @@ endif()
 # the library's NDEBUG (each test re-enables assert after its Vulkan headers). A mismatch is an ODR
 # violation the static Windows link resolves to the wrong copy (a crash in DispatchLoaderDynamic::init).
 foreach(test pipeline-binary-cache-test pipeline-binary-initialization-test motion-shader-test
-        scene-resolution-test taa-shader-test camera-motion-test)
+        wqm-quad-swizzle-test scene-resolution-test taa-shader-test camera-motion-test)
     target_compile_definitions(${test} PRIVATE NDEBUG)
 endforeach()
 
@@ -534,6 +537,8 @@ set(SPARTAN_TEST_ARGS_videodec-test ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/ti
 set(SPARTAN_TEST_ARGS_isa-stub-test ${CMAKE_CURRENT_SOURCE_DIR}/../tests/data/isa_fixture.bin)
 set(SPARTAN_MOTION_SPV ${CMAKE_CURRENT_BINARY_DIR}/motion-shaders)
 set(SPARTAN_TEST_ARGS_motion-shader-test ${SPARTAN_MOTION_SPV})
+set(SPARTAN_WQM_SPV ${CMAKE_CURRENT_BINARY_DIR}/wqm-shaders)
+set(SPARTAN_TEST_ARGS_wqm-quad-swizzle-test ${SPARTAN_WQM_SPV})
 add_custom_target(spartanport-tests)
 get_property(spartan_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(target IN LISTS spartan_targets)
@@ -561,4 +566,15 @@ foreach(shader vertex-plain vertex-motion fragment-plain fragment-motion)
                  COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/spirv-val-missing.cmake)
     endif()
     set_tests_properties(motion-shader-spirv-val-${shader} PROPERTIES FIXTURES_REQUIRED motion-shaders)
+endforeach()
+set_tests_properties(wqm-quad-swizzle-test PROPERTIES FIXTURES_SETUP wqm-shaders)
+foreach(shader wqm-alpha-branch wqm-inline-cmpx wqm-temp-sgpr wqm-plain-alpha)
+    if (SPARTAN_SPIRV_VAL)
+        add_test(NAME wqm-quad-swizzle-spirv-val-${shader}
+                 COMMAND ${SPARTAN_SPIRV_VAL} --target-env vulkan1.3 ${SPARTAN_WQM_SPV}/${shader}.spv)
+    else()
+        add_test(NAME wqm-quad-swizzle-spirv-val-${shader}
+                 COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/spirv-val-missing.cmake)
+    endif()
+    set_tests_properties(wqm-quad-swizzle-spirv-val-${shader} PROPERTIES FIXTURES_REQUIRED wqm-shaders)
 endforeach()
