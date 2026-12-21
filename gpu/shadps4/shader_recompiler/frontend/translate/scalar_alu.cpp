@@ -556,9 +556,31 @@ void Translator::S_WQM_B64(const GcnInst& inst) {
     const IR::U32 q3{ir.QuadBroadcast(lane, ir.Imm32(3U))};
     const IR::U1 wqm_bit{ir.INotEqual(
         ir.BitwiseOr(IR::U32{ir.BitwiseOr(q0, q1)}, IR::U32{ir.BitwiseOr(q2, q3)}), ir.Imm32(0U))};
-    const IR::U64 result{ir.Ballot(wqm_bit)};
     ir.SetScc(wqm_bit);
-    SetDst64(inst.dst[0], result);
+    if (inst.dst[0].field == OperandField::ExecLo) {
+        // Set EXEC directly from wqm_bit: passing through Ballot->InverseBallot drops helper
+        // invocations because OpGroupNonUniformBallot excludes helpers in Vulkan/SPIR-V.
+        ir.SetExec(wqm_bit);
+        return;
+    }
+    // Expand each 4-bit quad nibble in the 64-bit mask so helper lanes' bits stay set if the
+    // result is later moved into EXEC via S_MOV_B64/S_OR_B64.
+    const auto expand_quad_nibbles = [this](const IR::U32& x) -> IR::U32 {
+        const IR::U32 pair_l{
+            ir.ShiftLeftLogical(ir.BitwiseAnd(x, ir.Imm32(0x55555555U)), ir.Imm32(1U))};
+        const IR::U32 pair_r{
+            ir.ShiftRightLogical(ir.BitwiseAnd(x, ir.Imm32(0xAAAAAAAAU)), ir.Imm32(1U))};
+        const IR::U32 p{ir.BitwiseOr(x, ir.BitwiseOr(pair_l, pair_r))};
+        const IR::U32 quad_l{
+            ir.ShiftLeftLogical(ir.BitwiseAnd(p, ir.Imm32(0x33333333U)), ir.Imm32(2U))};
+        const IR::U32 quad_r{
+            ir.ShiftRightLogical(ir.BitwiseAnd(p, ir.Imm32(0xCCCCCCCCU)), ir.Imm32(2U))};
+        return ir.BitwiseOr(p, ir.BitwiseOr(quad_l, quad_r));
+    };
+    const IR::Value unpacked{ir.UnpackUint2x32(src)};
+    const IR::U32 lo{expand_quad_nibbles(IR::U32{ir.CompositeExtract(unpacked, 0)})};
+    const IR::U32 hi{expand_quad_nibbles(IR::U32{ir.CompositeExtract(unpacked, 1)})};
+    SetDst64(inst.dst[0], ir.PackUint2x32(ir.CompositeConstruct(lo, hi)));
 }
 
 void Translator::S_BREV_B32(const GcnInst& inst) {
