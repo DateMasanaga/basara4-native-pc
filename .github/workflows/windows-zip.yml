@@ -126,7 +126,7 @@ jobs:
           Community bug-fix pre-release for Windows based on `razzconnect/basara4-native-pc` `v1.0.9`, built with upstream [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) applied.
 
           ### Included Fixes
-          - **Shadow rendering fix (`S_WQM_B64` & WQM branches)**: Implements `S_WQM_B64` (`ScalarAlu::S_WQM_B64`) and preserves Whole Quad Mode across alpha-test/discard branches (`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1`) in the shader recompiler so shadow-pass pixel derivatives remain valid and shadow artifacts are resolved.
+          - **Shadow rendering fix (`S_WQM_B64`, WQM branches & quad-safe `DS_SWIZZLE_B32`)**: Implements `S_WQM_B64` with helper-lane preservation, preserves Whole Quad Mode across alpha-test/discard branches (`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1` / `WqmVccz` / `WqmVccnz`) and valid-mask exports, and lowers fragment intra-quad `DS_SWIZZLE_B32` to `OpGroupNonUniformQuadBroadcast` so NVIDIA/Vulkan shadow-pass pixel derivatives remain valid.
           - **Gamepad Back / Select cursor fix**: Keeps the system mouse cursor hidden when pressing Back / Select on a gamepad (`SDL_GAMEPAD_BUTTON_BACK` / virtual touchpad), while keyboard `Tab` / `Escape` still reveals the cursor for the in-game menu.
 
           ### Usage
@@ -141,7 +141,7 @@ jobs:
           基于 `razzconnect/basara4-native-pc` `v1.0.9` 并合入上游 [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) 的 Windows 社区修复预发布版。
 
           ### 包含修复
-          - **阴影渲染修复（`S_WQM_B64` 与 WQM 分支保留）**：在着色器重编译器中实现 `S_WQM_B64`，并在 alpha-test / discard 分支中保留全四像素模式（`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1`），避免阴影通道像素导数失效导致的阴影渲染异常。
+          - **阴影渲染修复（`S_WQM_B64`、WQM 分支与四像素安全 `DS_SWIZZLE_B32`）**：在着色器重编译器中实现保留 helper lane 的 `S_WQM_B64`，在 alpha-test / discard 分支与有效掩码导出中保留全四像素模式（`WqmExec*` / `WqmScc*` / `WqmVcc*`），并将片段着色器四像素内 `DS_SWIZZLE_B32` 全部改用 `OpGroupNonUniformQuadBroadcast`，修复 NVIDIA/Vulkan 下阴影通道像素导数失效导致的块状亮洞与闪烁。
           - **手柄 Back / Select 鼠标光标修复**：按下手柄 Back / Select 键（映射至虚拟触摸板）时不再呼出系统鼠标光标；键盘 `Tab` / `Escape` 仍可正常呼出光标用于菜单操作。
 
           ### 使用说明
@@ -156,7 +156,7 @@ jobs:
           基於 `razzconnect/basara4-native-pc` `v1.0.9` 並合入上游 [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) 的 Windows 社群修復預發布版。
 
           ### 包含修復
-          - **陰影渲染修復（`S_WQM_B64` 與 WQM 分支保留）**：於著色器重編譯器中實作 `S_WQM_B64`，並在 alpha-test / discard 分支中保留全四像素模式（`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1`），避免陰影通道像素導數失效所造成的陰影異常。
+          - **陰影渲染修復（`S_WQM_B64`、WQM 分支與四像素安全 `DS_SWIZZLE_B32`）**：於著色器重編譯器中實作保留 helper lane 的 `S_WQM_B64`，在 alpha-test / discard 分支與有效遮罩匯出中保留全四像素模式（`WqmExec*` / `WqmScc*` / `WqmVcc*`），並將片段著色器四像素內 `DS_SWIZZLE_B32` 全數改用 `OpGroupNonUniformQuadBroadcast`，修復 NVIDIA/Vulkan 下陰影通道像素導數失效造成的塊狀亮洞與閃爍。
           - **手把 Back / Select 滑鼠游標修復**：按下手把 Back / Select 鍵（映射至虛擬觸控板）時不再顯示系統滑鼠游標；鍵盤 `Tab` / `Escape` 仍可正常顯示游標以供選單操作。
 
           ### 使用說明
