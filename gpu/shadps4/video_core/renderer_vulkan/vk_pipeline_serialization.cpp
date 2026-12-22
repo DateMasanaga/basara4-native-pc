@@ -34,7 +34,7 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 9u; // Quad-safe DS_SWIZZLE_B32 & WQM branch fixes
+static constexpr u32 ShaderBinaryVersion = 10u; // Quad-safe DS_SWIZZLE_B32 & WQM branch fixes
 static constexpr u32 ShaderMetaVersion = 7u; // spartanport: ImageResource::needs_native
 static constexpr u32 PipelineKeyVersion = 5u; // spartanport: Info layout (ImageResource::needs_native)
 } // namespace Serialization

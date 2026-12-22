@@ -463,7 +463,7 @@ void CFG::ConvertWqmBranches() {
                (inst.dst_count > 0 && inst.dst[0].field == OperandField::ExecLo);
     };
 
-    const auto block_enters_wqm = [this, &overwrites_exec](const Block* target) {
+    const auto block_enters_wqm = [this](const Block* target) {
         const Block* cur = target;
         u32 wqm_sgpr = 0xFFFFFFFFu;
         for (int hops = 0; cur && hops < 8; ++hops) {
@@ -492,7 +492,7 @@ void CFG::ConvertWqmBranches() {
                 if (inst.IsTerminateInstruction()) {
                     break;
                 }
-                if (!IgnoresExecMask(inst) || overwrites_exec(inst)) {
+                if (!IgnoresExecMask(inst)) {
                     scalar_only = false;
                     break;
                 }
@@ -518,6 +518,10 @@ void CFG::ConvertWqmBranches() {
                     if (!inst.control.exp.vm) {
                         return false;
                     }
+                    continue;
+                }
+                if (inst.opcode == Opcode::S_MOV_B64 &&
+                    inst.dst[0].field == OperandField::ExecLo) {
                     continue;
                 }
                 if (!IgnoresExecMask(inst) || overwrites_exec(inst)) {
