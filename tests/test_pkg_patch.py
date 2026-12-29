@@ -47,8 +47,18 @@ def make_sfo(entries):
 
 
 def compile_patch_tool(build_dir):
-    """Compile tools/ps4_patch_tool.cpp if clang++ or g++ is available; else return None."""
-    cxx = shutil.which("clang++") or shutil.which("g++")
+    """Compile tools/ps4_patch_tool.cpp using MSYS2 CLANG64 on Windows or system clang++/g++."""
+    env = os.environ.copy()
+    cxx = None
+    if os.name == "nt":
+        msys_clang_bin = Path(r"C:\msys64\clang64\bin")
+        cand = msys_clang_bin / "clang++.exe"
+        if cand.is_file():
+            cxx = str(cand)
+            env["PATH"] = str(msys_clang_bin) + os.pathsep + env.get("PATH", "")
+            os.environ["PATH"] = env["PATH"]
+    if not cxx:
+        cxx = shutil.which("clang++") or shutil.which("g++")
     if not cxx:
         return None
     out = Path(build_dir) / basara4_pkg_patch.tool_filename()
@@ -63,7 +73,7 @@ def compile_patch_tool(build_dir):
     ]
     if os.name == "nt":
         cmd.append("-lshell32")
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, env=env)
     if res.returncode != 0:
         raise RuntimeError(f"Failed compiling patch tool:\n{res.stdout}\n{res.stderr}")
     return out
