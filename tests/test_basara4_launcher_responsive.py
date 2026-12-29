@@ -105,12 +105,17 @@ class PanelFitTests(unittest.TestCase):
 
     def check_game_section(self, app, where):
         body = app.right_panel.body
-        browse, cheats, dlc = (find(app, ttk.Button, t) for t in ("Browse…", "Cheats…", "Manage DLC…"))
+        browse, cheats, dlc, patches = (
+            find(app, ttk.Button, t) for t in ("Browse…", "Cheats…", "Manage DLC…", "Patches…")
+        )
         self.assertEqual(browse.winfo_width(), cheats.winfo_width(), f"{where}: Browse and Cheats differ in width")
         self.assertEqual(cheats.winfo_width(), dlc.winfo_width(), f"{where}: Cheats and Manage DLC differ in width")
+        self.assertEqual(dlc.winfo_width(), patches.winfo_width(), f"{where}: Manage DLC and Patches differ in width")
         self.assertEqual(browse.winfo_height(), cheats.winfo_height())
         gap = position(dlc, body)[0] - (position(cheats, body)[0] + cheats.winfo_width())
         self.assertGreaterEqual(gap, 8, f"{where}: the buttons are closer than 8 px")
+        gap2 = position(patches, body)[0] - (position(dlc, body)[0] + dlc.winfo_width())
+        self.assertGreaterEqual(gap2, 8, f"{where}: Manage DLC and Patches are closer than 8 px")
         entry = next(w for w in descendants(body) if isinstance(w, ttk.Entry))
         self.assertEqual(position(cheats, body)[0], position(entry, body)[0],
                          f"{where}: Cheats does not start where the folder entry starts")
@@ -321,7 +326,10 @@ class TabOrderTests(unittest.TestCase):
             texts = [str(w.cget("text")).strip() if "text" in w.keys() else w.winfo_class() for w in focusable]
             # the order the widgets were made in (top to bottom, left to right): the Game section, Display, options,
             # the Tracer row, Input Mode, the tool rows
-            self.assertEqual(texts[:6], ["TEntry", "Browse…", "Cheats…", "Manage DLC…", "Windowed", "Borderless fullscreen"])
+            self.assertEqual(
+                texts[:7],
+                ["TEntry", "Browse…", "Cheats…", "Manage DLC…", "Patches…", "Windowed", "Borderless fullscreen"],
+            )
             self.assertEqual(texts[-6:], ["⌨️ Keyboard & Mouse Controls", "Controller Mapping", "Open log", "Open audio log",
                                            "Open captures", "Open saves"])
             self.assertLess(texts.index("Report"), texts.index("Open render log"))
@@ -332,13 +340,16 @@ class GameSectionKeepsItsFunctionTests(unittest.TestCase):
     def test_browse_cheats_and_manage_dlc_still_do_what_they_did(self):
         with mock.patch.object(bl.Launcher, "open_cheats_manager") as cheats, \
                 mock.patch.object(bl.Launcher, "open_dlc_manager") as dlc, \
+                mock.patch.object(bl.Launcher, "open_patches_manager") as patches, \
                 mock.patch.object(bl.filedialog, "askdirectory", return_value="C:/some/folder") as ask, \
                 tempfile.TemporaryDirectory() as tmp, launcher(tmp) as (app, paths, game, _):
             find(app, ttk.Button, "Cheats…").invoke()
             find(app, ttk.Button, "Manage DLC…").invoke()
+            find(app, ttk.Button, "Patches…").invoke()
             find(app, ttk.Button, "Browse…").invoke()
             cheats.assert_called_once_with()
             dlc.assert_called_once_with()
+            patches.assert_called_once_with()
             ask.assert_called_once()
             self.assertTrue(app.game_var.get().replace("\\", "/").endswith("some/folder"))
 
@@ -346,7 +357,7 @@ class GameSectionKeepsItsFunctionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, launcher(tmp) as (app, paths, game, _):
             body = app.right_panel.body
             texts = {str(w.cget("text")).strip() for w in descendants(body) if "text" in w.keys()}
-            for text in ("Game", "Game folder", "Add-ons", "Browse…", "Cheats…", "Manage DLC…", "Display", "Windowed",
+            for text in ("Game", "Game folder", "Add-ons", "Browse…", "Cheats…", "Manage DLC…", "Patches…", "Display", "Windowed",
                          "Borderless fullscreen", "Exclusive fullscreen", "Graphics card", "Frame limit", "Anisotropic",
                          "Resolution", "Upscaling", "VSync", "Sharpening (RCAS)", "Tracer", "Report", "Open render log",
                          "Controller & Input", "Input Mode:", "Open log", "Open audio log", "Open captures",

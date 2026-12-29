@@ -124,29 +124,36 @@ class MainWindowTests(unittest.TestCase):
     def test_cheats_and_manage_dlc_sit_in_the_game_section_and_still_work(self):
         with mock.patch.object(bl.Launcher, "open_cheats_manager") as cheats, \
                 mock.patch.object(bl.Launcher, "open_dlc_manager") as dlc, \
+                mock.patch.object(bl.Launcher, "open_patches_manager") as patches, \
                 tempfile.TemporaryDirectory() as tmp, launcher(tmp) as (app, paths, game, _):
-            cheats_button, dlc_button = find(app, ttk.Button, "Cheats…"), find(app, ttk.Button, "Manage DLC…")
+            cheats_button = find(app, ttk.Button, "Cheats…")
+            dlc_button = find(app, ttk.Button, "Manage DLC…")
+            patches_button = find(app, ttk.Button, "Patches…")
             self.assertIsNotNone(cheats_button)
             self.assertIsNotNone(dlc_button)
+            self.assertIsNotNone(patches_button)
             heads = {str(w.cget("text")): w for w in descendants(app)
                      if isinstance(w, ttk.Label) and str(w.cget("style")) == "Head.TLabel"}
             panel = heads["Game"].master
             holder = cheats_button.master
-            self.assertIs(dlc_button.master, holder)  # one row for both
+            self.assertIs(dlc_button.master, holder)  # one row for all Add-ons
+            self.assertIs(patches_button.master, holder)
             self.assertIs(holder.master, panel)  # a row of the panel that holds the sections
             game_row = int(heads["Game"].grid_info()["row"])
             display_row = int(heads["Display"].grid_info()["row"])
             input_row = int(heads["Controller & Input"].grid_info()["row"])
             self.assertTrue(game_row <= int(holder.grid_info()["row"]) < display_row,
-                            "Cheats and Manage DLC belong to the Game section")
+                            "Cheats, Manage DLC and Patches belong to the Game section")
             self.assertLess(display_row, input_row)
             cheats_button.invoke()
             dlc_button.invoke()
+            patches_button.invoke()
             cheats.assert_called_once_with()
             dlc.assert_called_once_with()
+            patches.assert_called_once_with()
             # not in the Controller & Input area any more
             self.assertTrue(all(t not in button_texts(find(app, ttk.Button, "Open log").master)
-                                for t in ("Cheats…", "Manage DLC…")))
+                                for t in ("Cheats…", "Manage DLC…", "Patches…")))
 
     def test_the_other_buttons_of_the_old_rows_are_still_there(self):
         with tempfile.TemporaryDirectory() as tmp, launcher(tmp) as (app, paths, game, _):

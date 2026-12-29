@@ -485,7 +485,13 @@ def content_info(cfg):
         dlc = [addon.get("label") for addon in profile.get("mounted_addons", [])]
     except (OSError, ValueError) as exc:
         dlc = {"unknown": f"content-profile.json not readable: {basara4_report.reason(exc)}"}
-    return {"dlc": dlc, "cheats": list(cfg.get("cheats", [])), "dlc_dir": cfg.get("dlc_dir")}
+    return {
+        "dlc": dlc,
+        "cheats": list(cfg.get("cheats", [])),
+        "dlc_dir": cfg.get("dlc_dir"),
+        "patches_dir": cfg.get("patches_dir"),
+        "disabled_patches": list(cfg.get("disabled_patches", [])),
+    }
 
 
 def session_artifacts(report):
@@ -602,15 +608,40 @@ except ImportError:  # still works, just without artwork
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import basara4_patches  # noqa: E402
 import basara4_cheats  # noqa: E402
+import basara4_pkg_patch  # noqa: E402
 import basara4_controller  # noqa: E402
 import basara4_report  # noqa: E402
 
 DEFAULTS = {"game": "", "dlc_dir": str(DEFAULT_DLC_DIR),
+            "patches_dir": "", "disabled_patches": [],
             "display_mode": "borderless", "vsync": True, "fps_limit": 60, "rcas": False,
             "anisotropy": 0, "resolution": "native", "upscale": "off", "audio_log": False, "audio_wav": False,
             "render_trace": False,
             "gpu_index": -1, "keymap": {}, "mouse_camera": True, "mouse_sens": 100, "cheats": [],
             "input_mode": "controller"}
+
+
+def default_patches_dir():
+    return USER / "patches" / basara4_pkg_patch.EXPECTED_TITLE_ID
+
+
+def patch_tool_path():
+    return BIN / basara4_pkg_patch.tool_filename()
+
+
+def patches_dir_for_cfg(cfg):
+    val = str((cfg or {}).get("patches_dir") or "").strip()
+    return Path(val) if val else default_patches_dir()
+
+
+def enabled_patches_for_cfg(cfg):
+    tool = patch_tool_path()
+    return basara4_pkg_patch.enabled_patch_entries(
+        patches_dir_for_cfg(cfg),
+        (cfg or {}).get("disabled_patches", []),
+        expected_title_id=basara4_pkg_patch.EXPECTED_TITLE_ID,
+        tool=tool if tool.is_file() else None,
+    )
 
 DEFAULT_PC_KEYMAP = {
     "square": "Mouse Left",       # Normal Attack (Serangan Biasa)
@@ -1011,11 +1042,12 @@ def file_sha256(path):
     return digest.hexdigest()
 
 
-def image_ready(game):
-    """Whether out\\ holds an image made from this game's current eboot.bin."""
+def image_ready(game, effective_eboot=None):
+    """Whether out\\ holds an image made from this game's current (or patched) eboot.bin."""
     try:
         stamp = json.loads(STAMP.read_text(encoding="utf-8-sig"))
-        return (stamp.get("eboot_sha256") == file_sha256(Path(game) / "eboot.bin")
+        eboot = Path(effective_eboot) if effective_eboot is not None else (Path(game) / "eboot.bin")
+        return (stamp.get("eboot_sha256") == file_sha256(eboot)
                 and all((OUT / name).is_file() for name in ("boot-linked.bin", "content.bin", "eboot.elf")))
     except (OSError, ValueError):
         return False
@@ -1363,7 +1395,10 @@ class Launcher(tk.Tk):
         game_tools.grid(row=r, column=1, columnspan=2, sticky="w", padx=8, pady=(ADDONS_GAP, 0))
         ttk.Button(game_tools, text="Cheats…", width=GAME_BUTTON_WIDTH, command=self.open_cheats_manager).pack(
             side="left", padx=(0, GAME_BUTTON_GAP))
-        ttk.Button(game_tools, text="Manage DLC…", width=GAME_BUTTON_WIDTH, command=self.open_dlc_manager).pack(side="left")
+        ttk.Button(game_tools, text="Manage DLC…", width=GAME_BUTTON_WIDTH, command=self.open_dlc_manager).pack(
+            side="left", padx=(0, GAME_BUTTON_GAP))
+        ttk.Button(game_tools, text="Patches…", width=GAME_BUTTON_WIDTH, command=self.open_patches_manager).pack(
+            side="left")
         r += 1
 
         ttk.Separator(right).grid(row=r, column=0, columnspan=3, sticky="ew", pady=12)
@@ -1710,14 +1745,384 @@ class Launcher(tk.Tk):
         ttk.Button(buttons, text="Cancel", command=window.destroy).pack(side="right")
         ttk.Button(buttons, text="Save cheats", command=save).pack(side="right", padx=(0, 8))
 
+    def _patches_dir(self):
+        return patches_dir_for_cfg(self.cfg)
+
+    def _enabled_patches(self):
+        return enabled_patches_for_cfg(self.cfg)
+
+    def open_patches_manager(self):
+        window = tk.Toplevel(self)
+        window.title("Patch / Update Manager (.pkg) · CUSA01159")
+        window.configure(bg=BG)
+        window.geometry("920x520")
+        window.minsize(760, 400)
+        window.transient(self)
+        window.columnconfigure(0, weight=1)
+        window.rowconfigure(0, weight=1)
+
+        frame = ttk.Frame(window, style="Panel.TFrame", padding=16)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(2, weight=1)
+
+        ttk.Label(
+            frame,
+            text="Patches / Updates Folder (.pkg or unpacked update folders · non-destructive overlay)",
+            style="Head.TLabel",
+        ).grid(row=0, column=0, sticky="w")
+
+        pdir_path = self._patches_dir()
+        pdir_path.mkdir(parents=True, exist_ok=True)
+        path_var = tk.StringVar(value=str(pdir_path))
+        path_entry = ttk.Entry(frame, textvariable=path_var, state="readonly")
+        path_entry.grid(row=1, column=0, sticky="ew", pady=(8, 12))
+
+        table_frame = ttk.Frame(frame, style="Panel.TFrame")
+        table_frame.grid(row=2, column=0, sticky="nsew")
+        table_frame.columnconfigure(0, weight=1)
+        table_frame.rowconfigure(0, weight=1)
+
+        columns = ("on", "name", "ver", "files", "eboot", "status")
+        table = ttk.Treeview(table_frame, columns=columns, show="headings", selectmode="browse")
+        for column, heading, width in (
+            ("on", "ON", 48),
+            ("name", "PATCH NAME", 280),
+            ("ver", "VER", 70),
+            ("files", "FILES", 70),
+            ("eboot", "EBOOT", 110),
+            ("status", "STATUS", 230),
+        ):
+            table.heading(column, text=heading)
+            table.column(column, width=width, minwidth=44, stretch=column in ("name", "status"))
+        scrollbar = ttk.Scrollbar(table_frame, orient="vertical", command=table.yview)
+        table.configure(yscrollcommand=scrollbar.set)
+        table.grid(row=0, column=0, sticky="nsew")
+        scrollbar.grid(row=0, column=1, sticky="ns")
+
+        progress_var = tk.DoubleVar(value=0.0)
+        progress_bar = ttk.Progressbar(frame, orient="horizontal", mode="determinate",
+                                       maximum=100.0, variable=progress_var)
+        progress_bar.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        progress_bar.grid_remove()
+
+        summary = ttk.Label(frame, text="", style="Muted.TLabel")
+        summary.grid(row=4, column=0, sticky="w", pady=(8, 0))
+
+        state = {"entries": [], "busy": False}
+        tool_buttons = []
+
+        def set_busy(busy):
+            state["busy"] = busy
+            st = "disabled" if busy else "normal"
+            for btn in tool_buttons:
+                btn.configure(state=st)
+            if busy:
+                progress_var.set(0.0)
+                progress_bar.grid()
+            else:
+                progress_bar.grid_remove()
+
+        def disabled_set():
+            return set(self.cfg.get("disabled_patches", []))
+
+        def save_disabled(dis):
+            self.cfg["disabled_patches"] = sorted(dis)
+            save_config(self.cfg)
+
+        def refresh():
+            table.delete(*table.get_children())
+            pdir = Path(path_var.get())
+            pdir.mkdir(parents=True, exist_ok=True)
+            tool = patch_tool_path()
+            tool = tool if tool.is_file() else None
+            try:
+                entries = basara4_pkg_patch.scan_patches(
+                    pdir, expected_title_id=basara4_pkg_patch.EXPECTED_TITLE_ID, tool=tool
+                )
+            except Exception as exc:
+                messagebox.showerror("Cannot scan patches folder", str(exc), parent=window)
+                entries = []
+            state["entries"] = entries
+            dis = disabled_set()
+            enabled_cnt = 0
+            invalid_cnt = 0
+            for idx, entry in enumerate(entries):
+                valid = bool(entry.get("valid"))
+                fname = entry.get("folder_name", "")
+                is_on = valid and fname not in dis
+                if not valid:
+                    invalid_cnt += 1
+                    on_mark = "—"
+                    status_txt = f"Invalid: {entry.get('error', 'unknown')}"
+                else:
+                    if is_on:
+                        enabled_cnt += 1
+                    on_mark = "☑" if is_on else "☐"
+                    status_txt = "Enabled" if is_on else "Disabled"
+                eboot_txt = "eboot+assets" if entry.get("has_eboot") else "Assets only"
+                table.insert(
+                    "", "end", iid=str(idx),
+                    values=(
+                        on_mark,
+                        entry.get("title") or fname,
+                        entry.get("app_ver") or "-",
+                        entry.get("file_count", 0),
+                        eboot_txt,
+                        status_txt,
+                    ),
+                )
+            if not entries:
+                summary.configure(
+                    text="No patches installed. Click 'Import .pkg…' to unpack a PS4 update/mod .pkg "
+                         "(original base game folder is never modified)."
+                )
+            else:
+                summary.configure(
+                    text=f"{enabled_cnt} enabled ({len(entries)} total"
+                         + (f", {invalid_cnt} invalid" if invalid_cnt else "")
+                         + ")  ·  Non-destructive NTFS overlay (base game untouched)"
+                )
+            self._refresh_image_label()
+
+        def selected_entry():
+            sel = table.selection()
+            if not sel:
+                return None
+            idx = int(sel[0])
+            if 0 <= idx < len(state["entries"]):
+                return state["entries"][idx]
+            return None
+
+        def toggle_selected(_event=None):
+            if state["busy"]:
+                return
+            entry = selected_entry()
+            if not entry or not entry.get("valid"):
+                return
+            fname = entry["folder_name"]
+            dis = disabled_set()
+            if fname in dis:
+                dis.remove(fname)
+            else:
+                dis.add(fname)
+            try:
+                save_disabled(dis)
+            except OSError as exc:
+                messagebox.showerror("Cannot save patch state", str(exc), parent=window)
+                return
+            refresh()
+
+        def import_pkg():
+            if state["busy"]:
+                return
+            tool_bin = patch_tool_path()
+            if not tool_bin.is_file():
+                messagebox.showerror(
+                    "Patch tool missing",
+                    f"Cannot find {tool_bin.name} in bin\\. Reinstall or rebuild the launcher package.",
+                    parent=window,
+                )
+                return
+            pkg_file = filedialog.askopenfilename(
+                parent=window,
+                title="Select PS4 Patch / Update Package (.pkg)",
+                filetypes=[("PS4 Package", "*.pkg"), ("All files", "*.*")],
+            )
+            if not pkg_file:
+                return
+            pkg_path = Path(pkg_file)
+            try:
+                info = basara4_pkg_patch.inspect_pkg(pkg_path, tool_bin)
+            except Exception as exc:
+                messagebox.showwarning("Invalid PKG", f"Not a valid PS4 .pkg file:\n{exc}", parent=window)
+                return
+
+            into_dlc = bool(info.get("is_dlc"))
+            tid = str(info.get("title_id") or "")
+            app_ver = str(info.get("app_ver") or "")
+            if into_dlc:
+                if not messagebox.askyesno(
+                    "DLC Package Detected",
+                    f"This .pkg is a DLC package (CATEGORY=ac, for {tid or 'unknown'}).\n\n"
+                    "Extract it directly into your DLC folder?",
+                    parent=window,
+                ):
+                    return
+            elif tid and tid != basara4_pkg_patch.EXPECTED_TITLE_ID:
+                if not messagebox.askyesno(
+                    "Title ID Mismatch",
+                    f"This patch targets {tid}, while Sengoku Basara 4 Sumeragi is "
+                    f"{basara4_pkg_patch.EXPECTED_TITLE_ID}.\n\nImport it anyway?",
+                    icon="warning",
+                    parent=window,
+                ):
+                    return
+
+            if into_dlc:
+                dlc_label = info.get("dlc_label") or basara4_pkg_patch.sanitize_folder_name(pkg_path.stem)
+                dest_root = Path(self.cfg.get("dlc_dir") or DEFAULT_DLC_DIR)
+                folder_name = dlc_label
+            else:
+                raw_name = pkg_path.stem
+                if app_ver and app_ver not in raw_name:
+                    raw_name += f"_v{app_ver}"
+                folder_name = basara4_pkg_patch.sanitize_folder_name(raw_name)
+                dest_root = Path(path_var.get())
+            dest_dir = dest_root / folder_name
+
+            set_busy(True)
+            summary.configure(text="Extracting .pkg, please wait…")
+
+            def worker():
+                try:
+                    def on_prog(pct, item):
+                        if window.winfo_exists():
+                            window.after(
+                                0,
+                                lambda p=pct, it=item: (
+                                    progress_var.set(p),
+                                    summary.configure(text=f"Extracting .pkg ({p}%): {it}"),
+                                ),
+                            )
+
+                    basara4_pkg_patch.extract_pkg(pkg_path, dest_dir, tool_bin, progress_cb=on_prog)
+                    err_msg = None
+                except Exception as exc:
+                    err_msg = str(exc)
+
+                def finish():
+                    if not window.winfo_exists():
+                        return
+                    set_busy(False)
+                    if err_msg:
+                        messagebox.showerror("Import Failed", f"Failed to extract .pkg:\n{err_msg}", parent=window)
+                    elif into_dlc:
+                        messagebox.showinfo(
+                            "DLC Imported",
+                            f"Extracted DLC into:\n{dest_dir}\n\nOpen 'Manage DLC…' to verify it.",
+                            parent=window,
+                        )
+                    else:
+                        dis = disabled_set()
+                        dis.discard(folder_name)
+                        try:
+                            save_disabled(dis)
+                        except OSError:
+                            pass
+                    refresh()
+
+                if window.winfo_exists():
+                    window.after(0, finish)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def import_folder():
+            if state["busy"]:
+                return
+            selected = filedialog.askdirectory(
+                parent=window,
+                title="Select Unpacked Patch / Update Folder",
+                mustexist=True,
+            )
+            if not selected:
+                return
+            src = Path(selected)
+            if not basara4_pkg_patch.is_valid_patch_folder(src):
+                messagebox.showwarning(
+                    "Invalid Patch Folder",
+                    "Selected folder does not contain sce_sys\\param.sfo, dvdroot_ps4\\, or eboot.bin.",
+                    parent=window,
+                )
+                return
+            folder_name = basara4_pkg_patch.sanitize_folder_name(src.name)
+            dest_dir = Path(path_var.get()) / folder_name
+            tool = patch_tool_path()
+            tool = tool if tool.is_file() else None
+            try:
+                basara4_pkg_patch.import_patch_folder(src, dest_dir, tool=tool)
+                dis = disabled_set()
+                dis.discard(folder_name)
+                save_disabled(dis)
+            except Exception as exc:
+                messagebox.showerror("Import Failed", str(exc), parent=window)
+                return
+            refresh()
+
+        def remove_selected():
+            if state["busy"]:
+                return
+            entry = selected_entry()
+            if not entry:
+                return
+            title = entry.get("title") or entry.get("folder_name")
+            if not messagebox.askyesno(
+                "Confirm Remove",
+                f"Remove patch '{title}'?\n\n"
+                "(Only deletes the unpacked patch copy; your base game folder is untouched.)",
+                parent=window,
+            ):
+                return
+            tool = patch_tool_path()
+            tool = tool if tool.is_file() else None
+            try:
+                basara4_pkg_patch.remove_patch_dir(entry["folder_path"], tool=tool)
+                dis = disabled_set()
+                dis.discard(entry["folder_name"])
+                save_disabled(dis)
+            except Exception as exc:
+                messagebox.showerror("Remove Failed", str(exc), parent=window)
+                return
+            refresh()
+
+        def open_folder():
+            folder = Path(path_var.get())
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+                os.startfile(str(folder))
+            except OSError as exc:
+                messagebox.showerror("Cannot open patches folder", str(exc), parent=window)
+
+        def on_close():
+            if state["busy"]:
+                return
+            window.destroy()
+
+        window.protocol("WM_DELETE_WINDOW", on_close)
+        table.bind("<Double-1>", toggle_selected)
+        table.bind("<space>", toggle_selected)
+
+        buttons = ttk.Frame(frame, style="Panel.TFrame")
+        buttons.grid(row=5, column=0, sticky="ew", pady=(12, 0))
+        for text, cmd, side, pad in (
+            ("Import .pkg…", import_pkg, "left", (0, 8)),
+            ("Import Folder…", import_folder, "left", (0, 8)),
+            ("Toggle On/Off", toggle_selected, "left", (0, 8)),
+            ("Remove", remove_selected, "left", (0, 8)),
+            ("Open Folder", open_folder, "left", (0, 8)),
+            ("Refresh", refresh, "left", (0, 0)),
+            ("Close", on_close, "right", (0, 0)),
+        ):
+            b = ttk.Button(buttons, text=text, command=cmd)
+            b.pack(side=side, padx=pad)
+            tool_buttons.append(b)
+        refresh()
+
     def _refresh_image_label(self):
         game = self.game_var.get().strip()
+        enabled = self._enabled_patches()
         if not game or not (Path(game) / "eboot.bin").is_file():
             text = "No eboot.bin in this folder."
-        elif image_ready(game):
-            text = "Game image ready."
         else:
-            text = "The game image is made on the first start (about a minute); again if eboot.bin changes."
+            eff_eboot = basara4_pkg_patch.effective_eboot_path(game, enabled) if enabled else None
+            if image_ready(game, effective_eboot=eff_eboot):
+                text = "Game image ready."
+            else:
+                text = "The game image is made on the first start (about a minute); again if eboot.bin changes."
+            if enabled:
+                ver = basara4_pkg_patch.effective_app_ver(game, enabled)
+                ver_tag = f" · v{ver}" if ver else ""
+                text += f"  [{len(enabled)} patch(es) active{ver_tag}]"
         self.image_label.config(text=text)
 
     def _ini(self):
@@ -1920,18 +2325,28 @@ class Launcher(tk.Tk):
         try:
             self.pending_text = "Starting…"
             error = None
-            if not image_ready(game):
-                error = prepare_image(game, self._progress)
+            effective_game = game
+            enabled_patches = enabled_patches_for_cfg(self.cfg)
+            if enabled_patches:
+                self._progress(f"Applying {len(enabled_patches)} game patch(es) (overlay)…")
+                try:
+                    effective_game, _overlay_stats = basara4_pkg_patch.prepare_effective_game_dir(
+                        game, enabled_patches, OUT, patch_tool_path()
+                    )
+                except (OSError, ValueError) as overlay_error:
+                    error = f"Cannot build patch overlay: {overlay_error}"
+            if not error and not image_ready(effective_game):
+                error = prepare_image(effective_game, self._progress)
             if not error:
                 self._progress("Preparing the DLC profile…")
-                error = prepare_content_profile(game, dlc_dir)
+                error = prepare_content_profile(effective_game, dlc_dir)
             patch_args, notice = [], ""
             selected_cheats = self.cfg.get("cheats", [])
             chosen_res = self.cfg.get("resolution", "native")
             needs_patching = (self.cfg["fps_limit"] != 60) or bool(selected_cheats) or (chosen_res != "native")
             if not error and needs_patching:
                 try:
-                    version = basara4_cheats.game_version(game) if selected_cheats else None
+                    version = basara4_cheats.game_version(effective_game) if selected_cheats else None
                     writes, notes = basara4_patches.build(
                         OUT / "eboot.elf", OUT / "patches.bin", self.cfg["fps_limit"] != 60,
                         cheats=selected_cheats, game_version=version, resolution=chosen_res)
@@ -1944,7 +2359,7 @@ class Launcher(tk.Tk):
                 if not error and self.cfg["fps_limit"] != 60 and "unlimited fps" not in notes:
                     self.cfg["fps_limit"] = 60
                     notice = "Frame limiter not found in this eboot.bin: staying at 60.  "
-            self.pending = (error, game, exe, patch_args, notice, dlc_dir)
+            self.pending = (error, effective_game, exe, patch_args, notice, dlc_dir)
         except Exception as exc:
             self.pending = (f"Preparation failed: {exc}", game, exe, [], "", dlc_dir)
 

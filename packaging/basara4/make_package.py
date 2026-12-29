@@ -64,7 +64,9 @@ def main():
     args = ap.parse_args()
     target, clang = args.out.resolve(), args.msys2 / "clang64/bin"
 
-    core, mapper = REPO / "out/gpu/basara4-core.exe", REPO / "out/basara4-pad-mapper.exe"
+    core = REPO / "out/gpu/basara4-core.exe"
+    mapper = REPO / "out/basara4-pad-mapper.exe"
+    patch_tool = REPO / "out/basara4-patch-tool.exe"
     if not core.is_file():
         sys.exit(f"{core} is missing: run `bash build.sh` in the MSYS2 CLANG64 shell first")
     if target.exists() and not args.update:
@@ -75,6 +77,10 @@ def main():
     # the controller mapper (SDL3 console program)
     msys(args.msys2, "clang tools/gamepad_mapper.c $(pkg-config --cflags sdl3) -lSDL3 -mconsole "
                      "-lxinput1_4 -o out/basara4-pad-mapper.exe")
+
+    # the PS4 FPKG (.pkg) extractor & non-destructive patch overlay tool (zero-dependency C++17)
+    msys(args.msys2, "clang++ -std=c++17 -O2 tools/ps4_patch_tool.cpp tools/ps4_pkg_patch.cpp "
+                     "-mconsole -lshell32 -o out/basara4-patch-tool.exe")
 
     # the launcher executable
     work = REPO / "out/basara4-package"
@@ -93,14 +99,17 @@ def main():
     shutil.copytree(built / "_internal", target / "_internal")
     shutil.copy2(built / f"{NAME}.exe", target / f"{NAME}.exe")
 
-    # runtime, mapper and the DLLs they load
+    # runtime, mapper, patch tool and the DLLs they load
     bin_dir = target / "bin"
     bin_dir.mkdir(exist_ok=True)
     shutil.copy2(core, bin_dir / "basara4-core.exe")
     shutil.copy2(mapper, bin_dir / "basara4-pad-mapper.exe")
-    for exe in ("basara4-core.exe", "basara4-pad-mapper.exe"):
+    shutil.copy2(patch_tool, bin_dir / "basara4-patch-tool.exe")
+    for exe in ("basara4-core.exe", "basara4-pad-mapper.exe", "basara4-patch-tool.exe"):
         run(clang / "llvm-strip.exe", "-s", bin_dir / exe)
-    dlls = collect_clang_dlls(args.msys2, bin_dir / "basara4-core.exe", bin_dir / "basara4-pad-mapper.exe")
+    dlls = collect_clang_dlls(args.msys2, bin_dir / "basara4-core.exe",
+                              bin_dir / "basara4-pad-mapper.exe",
+                              bin_dir / "basara4-patch-tool.exe")
     print(f"copying {len(dlls)} CLANG64 DLLs")
     for dll in dlls:
         shutil.copy2(clang / dll, bin_dir / dll)
@@ -113,7 +122,7 @@ def main():
     shutil.rmtree(target / "launcher", ignore_errors=True)
     (target / "launcher").mkdir()
     for name in ("basara4_launcher.py", "basara4_patches.py", "basara4_cheats.py", "basara4_dlc.py",
-                 "basara4_controller.py", "basara4_report.py", "basara4.ico"):
+                 "basara4_pkg_patch.py", "basara4_controller.py", "basara4_report.py", "basara4.ico"):
         shutil.copy2(LAUNCHER / name, target / "launcher" / name)
 
     # documents

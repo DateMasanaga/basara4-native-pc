@@ -29,7 +29,7 @@ Opsi launcher
   Frame limit       60 (default), 90, 120, 144, 165, 240, Unlimited
   VSync, sharpening (RCAS), anisotropic filtering 2x-16x
   Controller        Controller Mapping (Map all, Map sticks only, Reset), Keyboard & Mouse Controls
-  Game              Cheats..., Manage DLC... (di kanan judul Game)
+  Game              Cheats..., Manage DLC..., Patches... (untuk paket update .pkg PS4 & patch folder)
   Tracer, Report    untuk melaporkan masalah gambar atau suara (lihat di bawah)
   Credits           menampilkan NOTICE.md
 
@@ -41,7 +41,14 @@ FPS di atas 60
 DLC hasil ekstrak
   Gunakan "Manage DLC..." untuk memilih folder induk yang berisi satu folder per add-on.
   Tiap folder add-on harus bernama entitlement label 16 karakter dan berisi sce_sys\param.sfo.
-  Folder yang didukung tersedia saat game dimulai. File PKG mentah tidak dibuka atau didekripsi.
+  Folder yang didukung tersedia saat game dimulai.
+
+Patch / Update (.pkg)
+  Gunakan "Patches..." untuk mengimpor paket update PS4 FPKG (.pkg, seperti update resmi v01.02)
+  atau folder patch yang sudah diekstrak. Patch tersimpan di user\patches\CUSA01159\ dan diterapkan
+  lewat overlay NTFS non-destruktif (out\merged_app0\) tanpa mengubah dump game utama. Aktif/matikan
+  patch kapan saja; bila update membawa eboot.bin baru, launcher menyiapkan ulang image secara otomatis.
+  Mengimpor .pkg DLC (CATEGORY=ac) akan menawarkan ekstraksi langsung ke folder DLC.
 
 Menu in-game
   Insert, atau R3 + L2 di controller. F12 mengambil screenshot. L1/R1 atau Q/E berpindah tab.

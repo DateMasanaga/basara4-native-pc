@@ -21,9 +21,11 @@ if (-not (Test-Path -LiteralPath $tree -PathType Container)) {
         'Play Sengoku Basara 4.cmd',
         'bin\basara4-core.exe',
         'bin\basara4-pad-mapper.exe',
+        'bin\basara4-patch-tool.exe',
         'bin\SDL3.dll',
         'scripts\prepare.py',
         'launcher\basara4_launcher.py',
+        'launcher\basara4_pkg_patch.py',
         'LICENSE',
         'NOTICE.md'
     )
@@ -57,6 +59,19 @@ if (-not (Test-Path -LiteralPath $tree -PathType Container)) {
         $failed += ('basara4-core.exe --cpu-features exited 0x{0:X}' -f $probe.ExitCode)
     }
     Get-Content (Join-Path $work 'probe.log'), (Join-Path $work 'probe.err') -ErrorAction SilentlyContinue
+
+    # Verify basara4-patch-tool.exe loads cleanly without MSYS2 on PATH.
+    $patchTool = Start-Process -FilePath (Join-Path $tree 'bin\basara4-patch-tool.exe') -ArgumentList '--help' `
+        -NoNewWindow -PassThru -RedirectStandardOutput (Join-Path $work 'patchtool.log') `
+        -RedirectStandardError (Join-Path $work 'patchtool.err')
+    $null = $patchTool.Handle
+    if (-not $patchTool.WaitForExit(30000)) {
+        Stop-Process -Id $patchTool.Id -Force
+        $patchTool.WaitForExit()
+        $failed += 'basara4-patch-tool.exe --help did not finish in 30 s'
+    } elseif ($patchTool.ExitCode -ne 0) {
+        $failed += ('basara4-patch-tool.exe --help exited 0x{0:X}' -f $patchTool.ExitCode)
+    }
 
     # Verify frozen Tk launcher starts and stays open.
     $launcher = Join-Path $tree 'Sengoku Basara 4.exe'

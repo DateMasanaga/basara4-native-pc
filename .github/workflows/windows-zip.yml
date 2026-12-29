@@ -73,6 +73,7 @@ jobs:
             test_isa_rewrite `
             test_content `
             test_runtime `
+            test_pkg_patch `
             test_release_version `
             test_vendored_patches
       - name: Package Basara 4 Windows build
@@ -125,7 +126,8 @@ jobs:
 
           Community bug-fix pre-release for Windows based on `razzconnect/basara4-native-pc` `v1.0.9`, built with upstream [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) applied.
 
-          ### Included Fixes
+          ### Included Fixes & Features
+          - **Built-in Patch / Update Manager (`.pkg` & Unpacked Folders)**: Added a **Patches…** manager in the launcher with a self-contained PS4 FPKG (`.pkg`) unpacker (`basara4-patch-tool.exe`) and non-destructive NTFS overlay (`out\merged_app0\`). Supports official update packages (such as v01.02) and loose `dvdroot_ps4/` mods without modifying your base game dump, automatically re-prepares when a patch updates `eboot.bin`, merges `APP_VER` into the overlaid `sce_sys\param.sfo` so v01.02 GoldHEN cheats work automatically, and auto-detects DLC `.pkg` (`CATEGORY=ac`) packages for extraction into your DLC folder.
           - **Shadow rendering fix (`S_WQM_B64`, WQM branches & quad-safe `DS_SWIZZLE_B32`)**: Implements `S_WQM_B64` with helper-lane preservation, preserves Whole Quad Mode across alpha-test/discard branches (`WqmExecz` / `WqmExecnz` / `WqmScc0` / `WqmScc1` / `WqmVccz` / `WqmVccnz`) and valid-mask exports, and lowers fragment intra-quad `DS_SWIZZLE_B32` to `OpGroupNonUniformQuadBroadcast` so NVIDIA/Vulkan shadow-pass pixel derivatives remain valid.
           - **Gamepad Back / Select cursor fix**: Keeps the system mouse cursor hidden when pressing Back / Select on a gamepad (`SDL_GAMEPAD_BUTTON_BACK` / virtual touchpad), while keyboard `Tab` / `Escape` still reveals the cursor for the in-game menu.
 
@@ -140,7 +142,8 @@ jobs:
 
           基于 `razzconnect/basara4-native-pc` `v1.0.9` 并合入上游 [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) 的 Windows 社区修复预发布版。
 
-          ### 包含修复
+          ### 包含修复与新特性
+          - **内置补丁 / 更新管理（`.pkg` 与已解包补丁目录）**：在启动器 `Game` 区域新增 **Patches…** 管理器，内置零依赖 PS4 FPKG（`.pkg`）解包工具（`basara4-patch-tool.exe`）与无损 NTFS 叠加层（`out\merged_app0\`）。支持直接导入官方更新包（如 v01.02）或散装 `dvdroot_ps4/` Mod 而不修改原版游戏目录；补丁包含新版 `eboot.bin` 时自动重新构建镜像，自动合并 `sce_sys\param.sfo` 中的 `APP_VER` 使 v01.02 GoldHEN 作弊码开箱可用，并可自动识别 DLC `.pkg`（`CATEGORY=ac`）直接解包到 DLC 目录。
           - **阴影渲染修复（`S_WQM_B64`、WQM 分支与四像素安全 `DS_SWIZZLE_B32`）**：在着色器重编译器中实现保留 helper lane 的 `S_WQM_B64`，在 alpha-test / discard 分支与有效掩码导出中保留全四像素模式（`WqmExec*` / `WqmScc*` / `WqmVcc*`），并将片段着色器四像素内 `DS_SWIZZLE_B32` 全部改用 `OpGroupNonUniformQuadBroadcast`，修复 NVIDIA/Vulkan 下阴影通道像素导数失效导致的块状亮洞与闪烁。
           - **手柄 Back / Select 鼠标光标修复**：按下手柄 Back / Select 键（映射至虚拟触摸板）时不再呼出系统鼠标光标；键盘 `Tab` / `Escape` 仍可正常呼出光标用于菜单操作。
 
@@ -155,7 +158,8 @@ jobs:
 
           基於 `razzconnect/basara4-native-pc` `v1.0.9` 並合入上游 [PR #27](https://github.com/razzconnect/basara4-native-pc/pull/27) 的 Windows 社群修復預發布版。
 
-          ### 包含修復
+          ### 包含修復與新功能
+          - **內建補丁 / 更新管理（`.pkg` 與已解包補丁資料夾）**：於啟動器 `Game` 區域新增 **Patches…** 管理員，內建零相依 PS4 FPKG（`.pkg`）解包工具（`basara4-patch-tool.exe`）與無損 NTFS 疊加層（`out\merged_app0\`）。支援直接匯入官方更新包（如 v01.02）或散裝 `dvdroot_ps4/` Mod 而不修改原版遊戲目錄；補丁含新版 `eboot.bin` 時自動重建映像，自動合併 `sce_sys\param.sfo` 中的 `APP_VER` 讓 v01.02 GoldHEN 作弊碼直接可用，並可自動偵測 DLC `.pkg`（`CATEGORY=ac`）直接解包至 DLC 資料夾。
           - **陰影渲染修復（`S_WQM_B64`、WQM 分支與四像素安全 `DS_SWIZZLE_B32`）**：於著色器重編譯器中實作保留 helper lane 的 `S_WQM_B64`，在 alpha-test / discard 分支與有效遮罩匯出中保留全四像素模式（`WqmExec*` / `WqmScc*` / `WqmVcc*`），並將片段著色器四像素內 `DS_SWIZZLE_B32` 全數改用 `OpGroupNonUniformQuadBroadcast`，修復 NVIDIA/Vulkan 下陰影通道像素導數失效造成的塊狀亮洞與閃爍。
           - **手把 Back / Select 滑鼠游標修復**：按下手把 Back / Select 鍵（映射至虛擬觸控板）時不再顯示系統滑鼠游標；鍵盤 `Tab` / `Escape` 仍可正常顯示游標以供選單操作。
 
@@ -167,11 +171,11 @@ jobs:
 
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --prerelease --target "$GITHUB_SHA" \
-              --title "Basara 4 PC Windows $TAG (Shadow & Gamepad Cursor Fix)" \
+              --title "Basara 4 PC Windows $TAG (PKG Patch Manager, Shadow & Gamepad Cursor Fix)" \
               --notes-file release-notes.md
           else
             gh release edit "$TAG" --prerelease \
-              --title "Basara 4 PC Windows $TAG (Shadow & Gamepad Cursor Fix)" \
+              --title "Basara 4 PC Windows $TAG (PKG Patch Manager, Shadow & Gamepad Cursor Fix)" \
               --notes-file release-notes.md
           fi
           gh release upload "$TAG" dist/basara4-windows.zip dist/basara4-windows.zip.sha256 --clobber

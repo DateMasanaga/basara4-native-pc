@@ -30,7 +30,7 @@ Launcher options
   Frame limit       60 (default), 90, 120, 144, 165, 240, Unlimited
   VSync, sharpening (RCAS), anisotropic filtering 2x-16x
   Controller        Controller Mapping (Map all, Map sticks only, Reset), Keyboard & Mouse Controls
-  Game              Cheats..., Manage DLC... (at the right of the Game heading)
+  Game              Cheats..., Manage DLC..., Patches... (for PS4 update .pkg & unpacked patches)
   Tracer, Report    for reporting a graphics or audio problem (see below)
   Credits           shows NOTICE.md
 
@@ -42,8 +42,15 @@ Frame rates above 60
 Extracted DLC
   Use "Manage DLC..." to choose the parent folder containing one folder per add-on.
   Each add-on folder must be named with its 16-character entitlement label and contain
-  sce_sys\param.sfo. Supported folders are available when the game starts. Raw PKG files are
-  not opened or decrypted.
+  sce_sys\param.sfo. Supported folders are available when the game starts.
+
+Patches / Updates (.pkg)
+  Use "Patches..." to import PS4 FPKG update packages (.pkg, such as official v01.02) or
+  already-unpacked patch folders. Imported patches are stored under user\patches\CUSA01159\
+  and applied via a non-destructive NTFS overlay (out\merged_app0\) without modifying your
+  base game dump. Toggle patches on/off anytime; if an update includes a newer eboot.bin,
+  the launcher automatically re-prepares the game image. Importing a DLC .pkg (CATEGORY=ac)
+  automatically offers to extract it into your DLC folder.
 
 In-game menu
   Insert, or R3 + L2 on the controller. F12 takes a screenshot. L1/R1 or Q/E switch tabs.
